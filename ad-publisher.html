@@ -209,6 +209,10 @@
     <div class="card" id="destCardPublish" style="display:none">
       <div class="card-title"><span class="step-badge">3</span> Destination and settings</div>
       <div class="form-row cols2">
+        <div><label>Ad type</label><select id="adType" onchange="onAdTypeChange()"><option value="standard">Standard: one ad per ingested creative</option><option value="catalogue">Catalogue: one dynamic product ad</option></select></div>
+        <div class="copy-hint" style="align-self:end;">Catalogue ads go into an existing catalogue ad set and are always created paused.</div>
+      </div>
+      <div class="form-row cols2">
         <div><label>Campaign</label><select id="pubCampaignSelect" onchange="onPubCampaignChange()"><option value="">Select campaign...</option></select></div>
         <div><label>Ad set</label><select id="pubAdsetSelect" onchange="checkDuplicateWarning()" disabled><option value="">Select ad set...</option></select></div>
       </div>
@@ -222,6 +226,30 @@
         <div><label>URL parameters (UTM)</label><input type="text" id="utmParams" value="utm_source={{site_source_name}}&utm_medium={{placement}}&utm_campaign={{campaign.name}}&utm_term={{adset.name}}&utm_content={{ad.name}}&cmc_adid=fb_{{ad.id}}&cmc_tid=src_{{site_source_name}}_cmid_{{campaign.id}}_asid_{{adset.id}}_adid_{{ad.id}}" /></div>
       </div>
       <div id="dupWarn" class="warn-bar" style="display:none"><span>&#9888;</span><span id="dupWarnMsg"></span></div>
+    </div>
+
+    <!-- cm-coord#2358: catalogue (dynamic product) ad. Same rules as the fleet's meta:load-ad. -->
+    <div class="card" id="catalogueCard" style="display:none">
+      <div class="card-title"><span class="step-badge">4</span> Catalogue ad</div>
+      <div class="copy-meta">One ad. The first card is a fixed image with its own headline and description; the cards after it are products from the product set. The body comes from the first primary text in the copy table.</div>
+      <div class="form-row cols2">
+        <div><label>Ad name (unique in the ad set)</label><input type="text" id="catAdName" placeholder="e.g. BoxingDay-Catalogue-1" oninput="updateFooter()" /></div>
+        <div><label>Product set ID</label><input type="text" id="catProductSet" inputmode="numeric" placeholder="digits, from Commerce Manager" oninput="updateFooter()" /></div>
+      </div>
+      <div class="form-row cols2">
+        <div><label>First card image</label><select id="catFirstCard" onchange="updateFooter()"><option value="">Select an ingested image...</option></select></div>
+        <div><label>Product card title</label><input type="text" id="catCardTitle" value="{{product.name}}" oninput="updateFooter()" /></div>
+      </div>
+      <div class="form-row cols2">
+        <div><label>First card headline</label><input type="text" id="catIntroHeadline" maxlength="255" oninput="updateFooter()" /></div>
+        <div><label>First card description</label><input type="text" id="catIntroDescription" maxlength="255" oninput="updateFooter()" /></div>
+      </div>
+      <div class="form-row cols2">
+        <div><label>Image template (overlay on product cards)</label><select id="catTemplate" onchange="onCatTemplateChange()"></select></div>
+        <div id="catTemplateOtherWrap" style="display:none"><label>Template ID</label><input type="text" id="catTemplateOther" inputmode="numeric" placeholder="digits" /></div>
+      </div>
+      <div style="margin-top:6px;"><button class="btn btn-ghost" onclick="publishCatalogue(true)" id="catCheckBtn">Check with Meta (creates nothing)</button></div>
+      <div id="catWarn" class="warn-bar" style="display:none"><span>&#9888;</span><span id="catWarnMsg"></span></div>
     </div>
 
   </div>
@@ -677,6 +705,7 @@ async function loadIngestedRecords(packageId) {
     // reveal copy + destination now that we have ingested records
     document.getElementById('copyCardPublish').style.display = 'block';
     document.getElementById('destCardPublish').style.display = 'block';
+    if (document.getElementById('adType').value==='catalogue') onAdTypeChange();
     updateFooter();
   } catch (e) { toast(`Could not load ingested records: ${e.message}`,'error'); logActivity('ERROR', e.message); }
 }
@@ -749,7 +778,11 @@ function updateFooter() {
   const btn = document.getElementById('primaryBtn');
   const note = document.getElementById('footerNote');
   document.getElementById('actionFooter').classList.add('visible');
-  if (state.mode==='publish') {
+  if (isCatalogue()) {
+    btn.innerHTML = 'Publish 1 paused catalogue ad';
+    btn.disabled = !catalogueReady();
+    note.textContent = state.ingestedRecords.length ? 'catalogue ad: fill in step 4, then check with Meta first' : 'ingest the first card image to continue';
+  } else if (state.mode==='publish') {
     const n = state.selectedFileIds.size;
     const ingested = state.ingestedRecords.length;
     const ready = ingested>0 && hasCopy('publish') && document.getElementById('pubAdsetSelect').value;
@@ -770,7 +803,108 @@ function hasCopy(mode) {
 }
 function primaryAction() { if (state.mode==='publish') publishNew(); else applyEnhance(); }
 
+/* ---------- cm-coord#2358: catalogue ads ---------- */
+// Saved image templates. Meta has no list API, so this mirrors cm-coord media-buying/meta-image-templates.json;
+// add new templates there and here. Only templates for the loaded client's ad account are offered.
+const IMAGE_TEMPLATES = [
+  { id: '1171708285725412', name: 'Boxing Day 2026 Image Template', adAccountId: '1733555144263050', from: '2026-12-24', to: '2026-12-31' },
+  { id: '1648980766605718', name: 'Black Friday 2026', adAccountId: '1733555144263050', from: '2026-11-23', to: '2026-12-03' },
+];
+function isCatalogue() { return state.mode==='publish' && document.getElementById('adType').value==='catalogue'; }
+function onAdTypeChange() {
+  const cat = document.getElementById('adType').value==='catalogue';
+  document.getElementById('catalogueCard').style.display = cat && state.ingestedRecords.length ? 'block' : 'none';
+  if (cat) { populateCatFirstCard(); populateCatTemplates(); }
+  updateFooter();
+}
+function populateCatFirstCard() {
+  const sel = document.getElementById('catFirstCard');
+  const prev = sel.value;
+  const imgs = state.ingestedRecords.filter(r => (r.media_type||'')==='image');
+  sel.innerHTML = '<option value="">Select an ingested image...</option>' + imgs.map(r => `<option value="${esc(r.id)}">${esc(r.creative_name||r.id)}</option>`).join('');
+  if (imgs.some(r => r.id===prev)) sel.value = prev;
+  if (!imgs.length) catWarn('No ingested images in this batch. The first card needs an image, not a video.');
+}
+function populateCatTemplates() {
+  const sel = document.getElementById('catTemplate');
+  if (sel.options.length) return;
+  const acct = String((state.client && state.client.ad_account_id) || '').replace(/^act_/, '');
+  const today = new Date().toISOString().slice(0,10);
+  const mine = IMAGE_TEMPLATES.filter(t => t.adAccountId===acct);
+  sel.innerHTML = '<option value="">No template</option>' + mine.map(t => `<option value="${t.id}">${esc(t.name)} (${t.from} to ${t.to})</option>`).join('') + '<option value="__other">Other template ID...</option>';
+  const current = mine.find(t => t.from<=today && today<=t.to);
+  if (current) sel.value = current.id;
+}
+function onCatTemplateChange() {
+  document.getElementById('catTemplateOtherWrap').style.display = document.getElementById('catTemplate').value==='__other' ? 'block' : 'none';
+}
+function catWarn(msg) {
+  const w = document.getElementById('catWarn');
+  if (!msg) { w.style.display='none'; return; }
+  document.getElementById('catWarnMsg').textContent = msg; w.style.display='flex';
+}
+function catalogueFields() {
+  const v = id => document.getElementById(id).value.trim();
+  const tplSel = v('catTemplate');
+  return {
+    ad_name: v('catAdName'), product_set_id: v('catProductSet'), media_id: v('catFirstCard'),
+    intro_headline: v('catIntroHeadline'), intro_description: v('catIntroDescription'), card_title: v('catCardTitle'),
+    image_template_id: tplSel==='__other' ? v('catTemplateOther') : tplSel,
+  };
+}
+function catalogueReady() {
+  const f = catalogueFields();
+  return Boolean(document.getElementById('pubAdsetSelect').value && f.ad_name && /^\d+$/.test(f.product_set_id) && f.media_id
+    && f.intro_headline && f.intro_description && f.card_title && copyArrays('publish').bodies.length
+    && document.getElementById('utmParams').value.trim());
+}
+async function publishCatalogue(validateOnly) {
+  const adsetId = document.getElementById('pubAdsetSelect').value;
+  if (!adsetId) { toast('Select a campaign and a catalogue ad set.','error'); return; }
+  const f = catalogueFields();
+  const bodies = copyArrays('publish').bodies;
+  const missing = [];
+  if (!f.ad_name) missing.push('ad name');
+  if (!/^\d+$/.test(f.product_set_id)) missing.push('product set ID (digits)');
+  if (!f.media_id) missing.push('first card image');
+  if (!f.intro_headline) missing.push('first card headline');
+  if (!f.intro_description) missing.push('first card description');
+  if (!f.card_title) missing.push('product card title');
+  if (!bodies.length) missing.push('a primary text in the copy table');
+  const utm = document.getElementById('utmParams').value.trim();
+  if (!utm) missing.push('URL parameters (tracking)');
+  if (f.image_template_id && !/^\d+$/.test(f.image_template_id)) missing.push('a numeric template ID');
+  if (missing.length) { toast(`Missing: ${missing.join(', ')}.`,'error'); return; }
+  if (bodies.length > 1) logActivity('INFO','A catalogue ad takes one primary text; using the first row of the copy table.');
+  const landingUrl = document.getElementById('landingUrl').value.trim();
+  if (landingUrl && !/^https:\/\//i.test(landingUrl)) { toast('Landing page URL must start with https://.','error'); return; }
+  const payload = {
+    client_id: state.clientSlug, client_key: state.clientKey, client: state.clientSlug, key: state.clientKey,
+    adset_id: adsetId, ...f, body: bodies[0], cta_type: document.getElementById('ctaType').value,
+    url_tags: utm, validate_only: Boolean(validateOnly),
+  };
+  if (!payload.image_template_id) delete payload.image_template_id;
+  if (landingUrl) payload.website_url = landingUrl;
+  const btn = document.getElementById(validateOnly ? 'catCheckBtn' : 'primaryBtn');
+  btn.disabled = true; const saved = btn.innerHTML; btn.innerHTML = `<div class="spinner"></div> ${validateOnly ? 'Checking...' : 'Publishing...'}`;
+  logActivity('PUBLISH', validateOnly ? `Checking catalogue ad "${f.ad_name}" with Meta (nothing is created)...` : `Publishing catalogue ad "${f.ad_name}" (paused)...`);
+  try {
+    const res = await fetch(`${API_BASE}/publish-catalogue?${authQS()}`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    const data = await res.json().catch(()=>({}));
+    if (!res.ok) {
+      const d = data.detail;
+      const meta = d ? ` (Meta ${d.meta_code ?? ''}${d.meta_subcode ? '/' + d.meta_subcode : ''}: ${d.meta_user_msg || d.meta_message || ''})` : '';
+      throw new Error((data.message || `HTTP ${res.status}`) + meta);
+    }
+    catWarn('');
+    if (data.validate_only) { logActivity('SUCCESS', data.message || 'Meta accepts this catalogue ad. Nothing was created.'); toast('Meta accepts this catalogue ad. Nothing was created.','success'); }
+    else { logActivity('SUCCESS', `Catalogue ad created, paused: ${data.ad_id}`); toast(`Catalogue ad created (paused): ${data.ad_id}`,'success'); }
+  } catch (e) { logActivity('ERROR', `${validateOnly ? 'Check' : 'Publish'} failed: ${e.message}`); toast(`${validateOnly ? 'Check' : 'Publish'} failed: ${e.message}`,'error'); catWarn(e.message); }
+  btn.innerHTML = saved; btn.disabled = false; updateFooter();
+}
+
 async function publishNew() {
+  if (isCatalogue()) { await publishCatalogue(false); return; }
   const adsetId = document.getElementById('pubAdsetSelect').value;
   if (!adsetId) { toast('Select a campaign and ad set.','error'); return; }
   if (!state.ingestedRecords.length) { toast('Ingest creatives first.','error'); return; }
